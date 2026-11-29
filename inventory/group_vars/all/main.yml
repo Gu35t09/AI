@@ -17,8 +17,9 @@ ai_listen_port: 8080
 # disk). 0 never unloads.
 ai_model_ttl: 600
 
-# Model the launcher opens the chat with ("ai chat" without arguments).
-ai_default_model: "qwen3.6-35b-a3b"
+# Model the launcher opens the chat with ("ai chat" without arguments): the
+# main model chosen with the benchmark (docs/benchmark.md).
+ai_default_model: "gemma-4-26b-a4b"
 
 # ------------------------------------------------------------------------------
 # Models
@@ -42,12 +43,13 @@ ai_default_model: "qwen3.6-35b-a3b"
 # free VRAM, and leaves the rest in RAM. No -ngl or --n-cpu-moe is needed
 # unless the benchmark shows that a manual value is faster.
 #
-# The three models below are the phase 1 candidates (docs/plan.md). They take
+# The three models below are the phase 1 candidates (docs/plan.md); the
+# benchmark results and the choice are in docs/benchmark.md. They take
 # about 45 GB of disk together; set download: false on the ones you do not
 # want. Repository names are checked on the first run: a wrong one fails with
 # the Hugging Face error.
 ai_models:
-  # Main candidate: mixture of experts, 35B parameters with about 3B active
+  # Mixture of experts, 35B parameters with about 3B active
   # per token. Most of the weights stay in RAM, the GPU holds attention, the
   # KV cache and as many experts as fit.
   - id: "qwen3.6-35b-a3b"
@@ -58,7 +60,8 @@ ai_models:
     ctx_size: 32768
     download: true
 
-  # Alternative mixture of experts, about 4B active parameters.
+  # Main model (docs/benchmark.md): mixture of experts, about 4B active
+  # parameters; the best Italian of the three.
   - id: "gemma-4-26b-a4b"
     name: "Gemma 4 26B-A4B"
     hf_repo: "unsloth/gemma-4-26B-A4B-it-GGUF"
