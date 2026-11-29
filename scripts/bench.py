@@ -26,6 +26,7 @@ The report is written to bench/results/<host>-<date>.md (and .json).
 
 import argparse
 import datetime
+import difflib
 import glob
 import json
 import os
@@ -194,21 +195,29 @@ def clause_prompt(contract):
 def check_clauses(answer, contract, expected):
     items = parse_json_list(answer)
     if items is None:
-        return {"parsed": False, "items": 0, "verified": 0,
+        return {"parsed": False, "items": 0, "verified": 0, "close": 0,
                 "found": [], "missed": [c["id"] for c in expected]}
     norm_contract = normalize(contract)
+    sentences = [normalize(line) for line in contract.splitlines() if line.strip()]
     verified_quotes = []
+    close = 0
     for item in items:
         quote = normalize(str(item.get("citazione", ""))) if isinstance(item, dict) else ""
         quote = quote.strip(" \"'.")
         if len(quote) >= 12 and quote in norm_contract:
             verified_quotes.append(quote)
+        elif len(quote) >= 12 and any(
+                difflib.SequenceMatcher(None, quote, s).ratio() >= 0.9 for s in sentences):
+            # Not word for word, but almost (e.g. "dell'indisponibilita" for
+            # "della indisponibilita"): not counted as found, reported apart.
+            close += 1
     found = [c["id"] for c in expected
              if any(re.search(p, q, re.I) for q in verified_quotes for p in c["patterns"])]
     return {
         "parsed": True,
         "items": len(items),
         "verified": len(verified_quotes),
+        "close": close,
         "found": found,
         "missed": [c["id"] for c in expected if c["id"] not in found],
     }
@@ -242,14 +251,16 @@ def bench_model(client, model, contract, expected, log):
     log(f"[{model}] generation with thinking")
     r = client.chat(model, "Quanti giorni ci sono tra il 3 marzo e il 17 "
                            "aprile dello stesso anno? Rispondi con il numero.",
-                    2048, thinking=True)
+                    4096, thinking=True)
     res["think_tps"] = r["timings"].get("predicted_per_second")
     res["think_n"] = r["timings"].get("predicted_n")
     res["think_answer"] = r["content"].strip()[:200]
+    # An empty answer with every token used: the reasoning never ended.
+    res["think_finished"] = bool(res["think_answer"]) and res["think_n"] != 4096
 
-    # contract-it.md is about 1.1k tokens: 4 and 14 copies give about 4k and
+    # contract-it.md is about 820 tokens: 5 and 20 copies give about 4k and
     # 16k tokens (the exact counts are reported).
-    for label, repeat in (("4k", 4), ("16k", 14)):
+    for label, repeat in (("4k", 5), ("16k", 20)):
         log(f"[{model}] prompt processing, about {label} tokens")
         text = "\n\n".join([contract] * repeat)
         try:
@@ -290,8 +301,8 @@ def report_md(results, info, n_expected):
         "",
         f"llama.cpp: `{info['llama_cpp']}`",
         "",
-        "| Model | Load s | VRAM GB | RAM GB | PP 4k t/s | PP 16k t/s | Gen t/s | Gen t/s (thinking) | Clauses found | Quotes verified |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Model | Load s | VRAM GB | RAM GB | PP 4k t/s | PP 16k t/s | Gen t/s | Gen t/s (thinking) | Clauses found | Quotes verified | Quotes almost exact |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
         if "error" in r:
@@ -306,12 +317,12 @@ def report_md(results, info, n_expected):
             f"| {fmt(r.get('pp_4k_tps'))} | {fmt(r.get('pp_16k_tps'))} "
             f"| {fmt(r.get('gen_tps'))} | {fmt(r.get('think_tps'))} "
             f"| {len(c['found'])}/{n_expected} | {c['verified']}/{c['items']}"
-            f"{'' if c['parsed'] else ' (no JSON)'} |")
+            f"{'' if c['parsed'] else ' (no JSON)'} | {c.get('close', 0)} |")
     lines += [
         "",
         "- VRAM: increase over the idle desktop, at the peak (after the 16k prompt). RAM: llama-server resident memory.",
         "- PP: prompt processing; the exact prompt sizes are in the JSON file (`pp_4k_n`, `pp_16k_n`).",
-        "- Clauses found: planted unfavourable clauses of `bench/contract-it.md` matched by a verified quote. Quotes verified: quotes really present in the contract, over the items returned.",
+        "- Clauses found: planted unfavourable clauses of `bench/contract-it.md` matched by a verified quote. Quotes verified: quotes really present in the contract, over the items returned. Almost exact: quotes at least 90% similar to a line of the contract but not word for word (not counted as found).",
         "",
     ]
     for r in results:
@@ -321,7 +332,9 @@ def report_md(results, info, n_expected):
         lines += [
             f"## {r['model']}",
             "",
-            f"Thinking test (3 March to 17 April, expected 45): {r['think_n']} tokens, answer: `{r['think_answer']}`",
+            f"Thinking test (3 March to 17 April, expected 45): {r['think_n']} tokens, "
+            + (f"answer: `{r['think_answer']}`" if r.get("think_finished", True)
+               else "**the reasoning did not end within the token limit**"),
             "",
             f"Clauses missed: {', '.join(c['missed']) or 'none'}",
             "",
